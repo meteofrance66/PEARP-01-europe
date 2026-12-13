@@ -211,7 +211,14 @@ def ecrire(run, table, indexes, points, par_dep, n_communes, stats, sortie: Path
 
 
 def run_publie() -> str | None:
-    """Run actuellement publié sur la branche data (API GitHub : pas le CDN raw, qui peut avoir 5 min de retard)."""
+    """Run actuellement publié : index.json local si PEARP_INDEX_PUBLIE est défini (serveur VPS3.1), sinon branche data (API GitHub :
+    pas le CDN raw, qui peut avoir 5 min de retard)."""
+    local = os.environ.get("PEARP_INDEX_PUBLIE")
+    if local:
+        try:
+            return json.loads(Path(local).read_text(encoding="utf-8")).get("run")
+        except (OSError, ValueError):
+            return None
     entetes = {"Accept": "application/vnd.github.raw"}
     if os.environ.get("GITHUB_TOKEN"):
         entetes["Authorization"] = f"Bearer {os.environ['GITHUB_TOKEN']}"
@@ -234,9 +241,10 @@ def main() -> int:
     p.add_argument("--out-dir", default="build/data")
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--pause", type=float, default=0.0, help="secondes d'attente avant chaque appel (quota partagé)")
+    p.add_argument("--par-minute", type=float, default=0.0, help="appels par minute au plus, tous fils confondus (0 = sans limite)")
     a = p.parse_args()
 
-    api = Api(os.environ.get("METEOFRANCE_PEARP_API_KEY", ""), pause=a.pause)
+    api = Api(os.environ.get("METEOFRANCE_PEARP_API_KEY", ""), pause=a.pause, par_minute=a.par_minute)
     if a.run:
         run = datetime.strptime(a.run, "%Y%m%d%H").replace(tzinfo=timezone.utc)
         from source import horizon_du_run

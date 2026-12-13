@@ -79,10 +79,13 @@ def attente_retry_after(valeur: str | None, essai: int, maintenant: datetime | N
 class Api:
     """Client WCS de Météo-France : clé d'application en en-tête `apikey`, reprise sur coupure et sur 429."""
 
-    def __init__(self, cle: str, pause: float = 0.0, tentatives: int = 8):
+    def __init__(self, cle: str, pause: float = 0.0, tentatives: int = 8, par_minute: float = 0.0):
         if not cle:
-            raise SystemExit("Clé absente : définir METEOFRANCE_PEARP_API_KEY (secret GitHub, jamais en dur).")
+            raise SystemExit("Clé absente : définir METEOFRANCE_PEARP_API_KEY (secret GitHub ou /etc/pearp.env, jamais en dur).")
         self.cle, self.pause, self.tentatives = cle, pause, tentatives
+        # Débit maximal, tous fils confondus (0 = sans limite) : rester sous le quota du portail plutôt que d'enchaîner les 429.
+        self.intervalle = 60.0 / par_minute if par_minute > 0 else 0.0
+        self._prochain = 0.0  # instant (time.monotonic) du prochain appel permis
         self._local = threading.local()
         self._verrou = threading.Lock()
         self._repos_jusqu_a = 0.0  # instant (time.monotonic) avant lequel plus aucun fil n'appelle l'API (après un 429)
@@ -101,6 +104,17 @@ class Api:
             if reste <= 0:
                 return
             time.sleep(min(reste, 5.0))
+
+    def _attendre_creneau(self) -> None:
+        """Réserve le prochain créneau d'appel (un appel tous les `intervalle` s, tous fils confondus) et attend son heure."""
+        if not self.intervalle:
+            return
+        with self._verrou:
+            maintenant = time.monotonic()
+            creneau = max(self._prochain, maintenant)
+            self._prochain = creneau + self.intervalle
+        if creneau > maintenant:
+            time.sleep(creneau - maintenant)
 
     def _ralentir(self, secondes: float) -> None:
         """Quota atteint (429) : tous les fils s'arrêtent `secondes` secondes."""
@@ -121,6 +135,7 @@ class Api:
             self._attendre_repos()
             if self.pause:
                 time.sleep(self.pause)
+            self._attendre_creneau()
             try:
                 r = self.session().get(url, params=q, timeout=120)
                 if r.status_code in (403, 404):

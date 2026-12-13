@@ -1,4 +1,5 @@
 import sys
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -140,6 +141,42 @@ class Catalogue(unittest.TestCase):
     def test_departement_inconnu_refuse(self):
         with self.assertRaises(ValueError):
             build_data.charger_catalogue(["66", "999"])
+
+
+class DebitEtPublication(unittest.TestCase):
+    def test_debit_maximal_tous_fils_confondus(self):
+        from source import Api
+
+        api = Api("cle", par_minute=600)  # un appel toutes les 0,1 s
+        debut = time.monotonic()
+        for _ in range(4):
+            api._attendre_creneau()
+        self.assertGreaterEqual(time.monotonic() - debut, 0.29)
+
+    def test_sans_limite_par_defaut(self):
+        from source import Api
+
+        api = Api("cle")
+        debut = time.monotonic()
+        for _ in range(50):
+            api._attendre_creneau()
+        self.assertLess(time.monotonic() - debut, 0.05)
+
+    def test_run_publie_lu_dans_l_index_local(self):
+        import json
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            chemin = Path(d) / "index.json"
+            chemin.write_text(json.dumps({"run": "2026-12-13T00:00:00Z"}), encoding="utf-8")
+            os.environ["PEARP_INDEX_PUBLIE"] = str(chemin)
+            try:
+                self.assertEqual(build_data.run_publie(), "2026-12-13T00:00:00Z")
+                os.environ["PEARP_INDEX_PUBLIE"] = str(Path(d) / "absent.json")
+                self.assertIsNone(build_data.run_publie())
+            finally:
+                del os.environ["PEARP_INDEX_PUBLIE"]
 
 
 if __name__ == "__main__":
