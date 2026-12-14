@@ -76,6 +76,21 @@ def attente_retry_after(valeur: str | None, essai: int, maintenant: datetime | N
     return max(2.0, min(120.0, delta + 1.0))
 
 
+def attente_quota(corps: str, maintenant: datetime | None = None) -> float | None:
+    """Quota du portail épuisé : Météo-France répond 429 « Message throttled out » avec l'heure de réouverture
+    (« You can access API after 2026-déc.-14 07:19:00+0000 UTC »). Renvoie les secondes à attendre jusque-là
+    (+5 s, au plus 6 h), ou None si le corps ne donne pas d'heure. Insister avant cette heure ne sert à rien."""
+    m = re.search(r"access API after .*?(\d{1,2}):(\d{2}):(\d{2})\+0000", corps)
+    if not m:
+        return None
+    now = maintenant or datetime.now(timezone.utc)
+    cible = now.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=int(m.group(3)), microsecond=0)
+    delta = (cible - now).total_seconds()
+    if delta < -3600:  # passage de minuit
+        delta += 86400
+    return max(5.0, min(6 * 3600.0, delta + 5.0))
+
+
 class Api:
     """Client WCS de Météo-France : clé d'application en en-tête `apikey`, reprise sur coupure et sur 429."""
 
@@ -131,7 +146,8 @@ class Api:
                 q += [(cle, v) for v in valeur]
             else:
                 q.append((cle, valeur))
-        for k in range(self.tentatives):
+        k = 0
+        while k < self.tentatives:
             self._attendre_repos()
             if self.pause:
                 time.sleep(self.pause)
@@ -141,6 +157,13 @@ class Api:
                 if r.status_code in (403, 404):
                     return None
                 if r.status_code == 429:
+                    fermeture = attente_quota(r.text)
+                    if fermeture is not None:
+                        # Quota épuisé jusqu'à une heure donnée : tous les fils attendent, sans user de tentative
+                        # (avant, chaque refus comptait et le run entier tombait, puis repartait de zéro).
+                        self._ralentir(fermeture)
+                        print(f"Quota Météo-France épuisé : pause de {fermeture / 60:.0f} min pour tous les fils", flush=True)
+                        continue
                     attente = attente_retry_after(r.headers.get("Retry-After"), k)
                     self._ralentir(attente)
                     raise requests.HTTPError(f"HTTP 429 (quota atteint, pause de {attente:.0f} s pour tous les fils)")
@@ -153,7 +176,8 @@ class Api:
             except requests.RequestException as e:
                 if k == self.tentatives - 1:
                     raise
-                attente = 5 * (k + 1)
+                k += 1
+                attente = 5 * k
                 print(f"{operation} membre {membre} : à reprendre ({e}) ; attente {attente} s", flush=True)
                 time.sleep(attente)
         raise AssertionError("inaccessible")
