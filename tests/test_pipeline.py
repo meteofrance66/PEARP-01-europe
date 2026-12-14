@@ -191,5 +191,5 @@ class TestAttenteQuota(unittest.TestCase):
                  ".You can access API after 2026-d\\xc3\\xa9c.-14 07:19:00+0000 UTC\"}'")
         maintenant = datetime(2026, 12, 14, 6, 19, 0, tzinfo=timezone.utc)
         self.assertEqual(attente_quota(corps, maintenant), 3605.0)
-        self.assertEqual(attente_quota(corps, datetime(2026, 12, 14, 7, 19, 30, tzinfo=timezone.utc)), 5.0)
+        self.assertEqual(attente_quota(corps, datetime(2026, 12, 14, 7, 19, 30, tzinfo=timezone.utc)), 900.0)
         self.assertIsNone(attente_quota("<fault>Too Many Requests</fault>"))

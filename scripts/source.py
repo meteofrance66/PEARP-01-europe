@@ -88,7 +88,10 @@ def attente_quota(corps: str, maintenant: datetime | None = None) -> float | Non
     delta = (cible - now).total_seconds()
     if delta < -3600:  # passage de minuit
         delta += 86400
-    return max(5.0, min(6 * 3600.0, delta + 5.0))
+    if delta <= 0:
+        # Heure déjà passée et toujours refusé : le quota se vide plus lentement que l'heure annoncée ; 15 min de repos.
+        return 900.0
+    return min(6 * 3600.0, delta + 5.0)
 
 
 class Api:
