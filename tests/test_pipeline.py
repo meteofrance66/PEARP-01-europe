@@ -181,3 +181,15 @@ class DebitEtPublication(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAttenteQuota(unittest.TestCase):
+    def test_heure_de_reouverture(self):
+        from source import attente_quota
+
+        corps = ("b'{\"code\":\"900804\",\"message\":\"Message throttled out\",\"description\":\"You have exceeded your quota "
+                 ".You can access API after 2026-d\\xc3\\xa9c.-14 07:19:00+0000 UTC\"}'")
+        maintenant = datetime(2026, 12, 14, 6, 19, 0, tzinfo=timezone.utc)
+        self.assertEqual(attente_quota(corps, maintenant), 3605.0)
+        self.assertEqual(attente_quota(corps, datetime(2026, 12, 14, 7, 19, 30, tzinfo=timezone.utc)), 900.0)
+        self.assertIsNone(attente_quota("<fault>Too Many Requests</fault>"))
