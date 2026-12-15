@@ -77,6 +77,15 @@ def statistiques(valeurs: np.ndarray) -> dict[str, np.ndarray]:
     }
 
 
+def heures_rafale_a_lire(disponibles: list[int], horizon: int) -> list[int]:
+    """Échéances de rafale téléchargées : une heure sur trois (H+3, H+6…), comme au-delà de H+48 où l'API n'en publie pas d'autre.
+
+    Depuis le 15 déc. 2026 : le quota Météo-France ne laisse passer que 4 à 6 appels par minute ; lire les 48 premières heures
+    une à une coûtait 64 appels de plus par membre (2 240 par run). La rafale d'une tranche de 3 h devient celle de sa dernière heure.
+    """
+    return [h for h in disponibles if 1 <= h <= horizon and h % 3 == 0]
+
+
 def rafale_3h(vitesse_horaire: np.ndarray, n_steps: int) -> np.ndarray:
     """Rafale maximale de chaque tranche de 3 h (km/h) : max des 3 vitesses horaires (membres, heures 0..H, points).
 
@@ -88,7 +97,7 @@ def rafale_3h(vitesse_horaire: np.ndarray, n_steps: int) -> np.ndarray:
         fenetre = vitesse_horaire[:, h - 2 : h + 1]
         if np.isnan(fenetre).all(axis=1).any():
             raise ValueError(f"aucune rafale publiée pour la tranche H+{h - 3} à H+{h}")
-        # Au-delà de H+48 l'API ne publie qu'une échéance sur trois : la tranche n'a alors qu'une rafale horaire (la dernière heure).
+        # Une rafale horaire sur trois est lue (heures_rafale_a_lire) : la tranche n'a alors que celle de sa dernière heure.
         sortie[:, k] = np.nanmax(fenetre, axis=1) * MS_EN_KMH
     return sortie
 
@@ -201,8 +210,8 @@ def ecrire(run, table, indexes, points, par_dep, n_communes, stats, sortie: Path
         "commune_count": n_communes,
         "departments": deps,
         "member_departments": list(membres),
-        "limitations": "Température à 2 m toutes les 3 h, pluie sur 3 h et cumulée depuis le run, rafale maximale de la tranche de 3 h "
-        "(composantes U et V de la rafale horaire). Pas de neige ni de vent moyen. Statistiques des 35 membres "
+        "limitations": "Température à 2 m toutes les 3 h, pluie sur 3 h et cumulée depuis le run, rafale de la dernière heure de chaque tranche de 3 h "
+        "(composantes U et V de la rafale horaire, lue une heure sur trois). Pas de neige ni de vent moyen. Statistiques des 35 membres "
         "(contrôle + 34 perturbés), pas un scénario déterministe. Valeurs au point de grille 0,1° le plus proche de chaque commune, "
         "sans correction d'altitude.",
     }
@@ -268,11 +277,11 @@ def main() -> int:
     vitesse = np.full((MEMBERS, horizon + 1, n_pts), np.nan)  # rafale horaire (m/s), heures 1..H
     comp_u = {}
 
-    heures_rafale = [h for h in heures_disponibles(api, run, "u") if 1 <= h <= horizon]
+    heures_rafale = heures_rafale_a_lire(heures_disponibles(api, run, "u"), horizon)
     manque = [h for h in table if h >= 3 and h not in heures_disponibles(api, run, "p")]
     if manque:
         raise ValueError(f"pluie sur 3 h absente aux échéances {manque}")
-    # Appels : T aux échéances du tableau, pluie 3 h aux échéances ≥ 3, rafales U et V à toutes les heures ≥ 1.
+    # Appels : T aux échéances du tableau, pluie 3 h aux échéances ≥ 3, rafales U et V toutes les 3 h.
     taches = []
     for m in range(MEMBERS):
         for h in table:

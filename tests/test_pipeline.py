@@ -193,3 +193,12 @@ class TestAttenteQuota(unittest.TestCase):
         self.assertEqual(attente_quota(corps, maintenant), 3605.0)
         self.assertEqual(attente_quota(corps, datetime(2026, 12, 14, 7, 19, 30, tzinfo=timezone.utc)), 900.0)
         self.assertIsNone(attente_quota("<fault>Too Many Requests</fault>"))
+
+
+class TestHeuresRafale(unittest.TestCase):
+    def test_une_heure_sur_trois(self):
+        dispo = list(range(0, 49)) + list(range(51, 103, 3))
+        h = build_data.heures_rafale_a_lire(dispo, 102)
+        self.assertEqual(h[:3], [3, 6, 9])
+        self.assertEqual(h[-1], 102)
+        self.assertEqual(len(h), 34)
