@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 import requests
 
+from reprise import Reprise
 from source import MEMBERS, Api, decode, grid_index, heures_disponibles, latest_run, steps
 
 VERSION = "1.0.0"
@@ -254,14 +255,21 @@ def main() -> int:
     a = p.parse_args()
 
     api = Api(os.environ.get("METEOFRANCE_PEARP_API_KEY", ""), pause=a.pause, par_minute=a.par_minute)
-    if a.run:
-        run = datetime.strptime(a.run, "%Y%m%d%H").replace(tzinfo=timezone.utc)
+    reprise = Reprise(os.environ.get("PEARP_REPRISE"))
+    entame = None if a.run or a.force else reprise.run_en_cours()
+    if entame is not None and run_publie() == iso(entame):
+        entame = None  # déjà publié : on passe au run suivant
+    if a.run or entame is not None:
         from source import horizon_du_run
 
+        run = entame or datetime.strptime(a.run, "%Y%m%d%H").replace(tzinfo=timezone.utc)
         horizon = horizon_du_run(api, run)
         horizon -= horizon % 3
+        if entame is not None:
+            print(f"Reprise du run entamé {iso(run)}", flush=True)
     else:
         run, horizon = latest_run(api)
+    reprise.oublier(sauf=run)
     table = steps(horizon)
     print(f"Run PEARP 0,1° : {iso(run)}, horizon H+{horizon}, {len(table)} échéances", flush=True)
     if not a.force and run_publie() == iso(run):
@@ -295,28 +303,49 @@ def main() -> int:
     def telecharger(champ: str, m: int, h: int):
         octets = api.coverage(run, champ, m, h)
         if octets is None:
+            reprise.oublier()  # run retiré par Météo-France : ne pas le reprendre indéfiniment
             raise RuntimeError(f"{champ} membre {m} H+{h} : absent (403/404)")
         return octets
 
     fait = 0
+
+    def ranger(champ: str, m: int, h: int, v: np.ndarray) -> None:
+        nonlocal fait
+        if champ == "t":
+            temperature[m, table.index(h)] = v - 273.15
+        elif champ == "p":
+            pluie3h[m, table.index(h)] = np.maximum(v, 0.0)
+        else:  # rafale : U et V arrivent dans un ordre quelconque ; vitesse dès que les deux sont là
+            morceaux = comp_u.setdefault((m, h), {})
+            morceaux[champ] = v
+            if len(morceaux) == 2:
+                vitesse[m, h] = np.hypot(morceaux["u"], morceaux["v"])
+                del comp_u[(m, h)]
+        fait += 1
+        if fait % 500 == 0 or fait == len(taches):
+            print(f"{fait}/{len(taches)} champs validés", flush=True)
+
+    restantes = []
+    for t in taches:
+        v = reprise.lire(run, *t, n_pts)
+        if v is None:
+            restantes.append(t)
+        else:
+            ranger(*t, v)
+    if fait:
+        print(f"{fait} champs repris du disque, {len(restantes)} à télécharger", flush=True)
     with ThreadPoolExecutor(max_workers=a.workers) as pool:
-        futs = {pool.submit(telecharger, *t): t for t in taches}
-        for f in as_completed(futs):
-            champ, m, h = futs[f]
-            v = decode(f.result(), run, champ, m, h, indexes)
-            if champ == "t":
-                temperature[m, table.index(h)] = v - 273.15
-            elif champ == "p":
-                pluie3h[m, table.index(h)] = np.maximum(v, 0.0)
-            else:  # rafale : U et V arrivent dans un ordre quelconque ; vitesse dès que les deux sont là
-                morceaux = comp_u.setdefault((m, h), {})
-                morceaux[champ] = v
-                if len(morceaux) == 2:
-                    vitesse[m, h] = np.hypot(morceaux["u"], morceaux["v"])
-                    del comp_u[(m, h)]
-            fait += 1
-            if fait % 500 == 0 or fait == len(taches):
-                print(f"{fait}/{len(taches)} champs validés", flush=True)
+        futs = {pool.submit(telecharger, *t): t for t in restantes}
+        try:
+            for f in as_completed(futs):
+                # pop : sinon le dictionnaire garde chaque message GRIB (0,7 Mo) jusqu'à la fin, et le run meurt à 3 Go vers 4 000 champs
+                t = futs.pop(f)
+                v = decode(f.result(), run, *t, indexes)
+                reprise.garder(run, *t, v)
+                ranger(*t, v)
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)  # ne pas télécharger le reste pour rien
+            raise
     print(f"Appels terminés : {len(taches)} champs, {api.n_429} réponses « quota atteint » (429) absorbées", flush=True)
     if comp_u:
         raise ValueError(f"{len(comp_u)} rafales avec une seule composante (U ou V)")

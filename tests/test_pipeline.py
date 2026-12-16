@@ -202,3 +202,37 @@ class TestHeuresRafale(unittest.TestCase):
         self.assertEqual(h[:3], [3, 6, 9])
         self.assertEqual(h[-1], 102)
         self.assertEqual(len(h), 34)
+
+
+class TestReprise(unittest.TestCase):
+    def test_garde_relit_et_oublie(self):
+        import tempfile
+
+        from reprise import Reprise
+
+        run = datetime(2026, 12, 16, 0, tzinfo=timezone.utc)
+        ancien = datetime(2026, 12, 13, 0, tzinfo=timezone.utc)
+        maintenant = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as d:
+            r = Reprise(d)
+            self.assertIsNone(r.run_en_cours(maintenant))
+            r.garder(ancien, "t", 0, 3, np.array([1.0, 2.0]))
+            self.assertIsNone(r.run_en_cours(maintenant))  # trop vieux
+            r.garder(run, "t", 0, 3, np.array([280.5, 281.25]))
+            self.assertEqual(r.run_en_cours(maintenant), run)
+            np.testing.assert_allclose(r.lire(run, "t", 0, 3, 2), [280.5, 281.25])
+            self.assertIsNone(r.lire(run, "t", 0, 3, 5))  # autre catalogue
+            self.assertIsNone(r.lire(run, "t", 1, 3, 2))
+            r.oublier(sauf=run)
+            self.assertIsNone(r.lire(ancien, "t", 0, 3, 2))
+            self.assertIsNotNone(r.lire(run, "t", 0, 3, 2))
+
+    def test_sans_dossier_ne_garde_rien(self):
+        from reprise import Reprise
+
+        r = Reprise(None)
+        run = datetime(2026, 12, 16, 0, tzinfo=timezone.utc)
+        r.garder(run, "t", 0, 3, np.array([1.0]))
+        r.oublier()
+        self.assertIsNone(r.lire(run, "t", 0, 3, 1))
+        self.assertIsNone(r.run_en_cours())
